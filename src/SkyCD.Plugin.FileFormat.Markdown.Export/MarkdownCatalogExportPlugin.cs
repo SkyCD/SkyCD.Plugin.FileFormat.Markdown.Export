@@ -1,16 +1,18 @@
-using System;
+using SkyCD.SDK.Capabilities.Catalog;
+using SkyCD.SDK.Capabilities.FileFormats;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading;
+using System.Text;
 using System.Threading.Tasks;
-using SkyCD.SDK.Capabilities.FileFormats;
+using System.Threading;
+using System;
 
 namespace SkyCD.Plugin.FileFormat.Markdown.Export;
 
-public sealed class MarkdownCatalogExportPlugin : IFileFormatPluginCapability, IDataLossAwareFileFormatCapability
+public sealed class MarkdownCatalogExportPlugin : IFileExporter
 {
     public FileFormatDescriptor SupportedFormat =>
         new(
@@ -21,101 +23,93 @@ public sealed class MarkdownCatalogExportPlugin : IFileFormatPluginCapability, I
             CanRead: false,
             CanWrite: true);
 
-    public bool PreservesCatalogScope => false;
-
-    public FileFormatDataLossAssessment AssessDataLoss(FileFormatDataLossRequest request) =>
-        new(FileFormatDataLossAssessmentBuilder.AssessEntries(request,
-            FileFormatEntryFieldSupport.Id | FileFormatEntryFieldSupport.ParentId |
-            FileFormatEntryFieldSupport.Kind | FileFormatEntryFieldSupport.Size));
-
-    public Task<FileFormatReadResult> ReadAsync(FileFormatReadRequest request,
+    public async Task<IReadOnlyList<FileFormatDataLossItem>> AssessDataLossAsync(string fileName,
+        IAsyncEnumerable<CatalogRecord> records,
         CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(new FileFormatReadResult
-        {
-            Success = false,
-            Error = "Markdown export plugin is write-only."
-        });
+        var entries = await records.Select(static record => new FileFormatDataLossEntry(record.Id, record.ParentId,
+                record.Name, record.Kind.ToString(), record.Size, record.Status,
+                record.Properties.ToDictionary(static pair => pair.Key, static _ => (string?)null)))
+            .ToArrayAsync(cancellationToken);
+        var request = new FileFormatDataLossRequest(SupportedFormat.FormatId, fileName, entries, [], "en");
+        var items = FileFormatDataLossAssessmentBuilder.AssessEntries(request,
+            FileFormatEntryFieldSupport.Id | FileFormatEntryFieldSupport.ParentId |
+            FileFormatEntryFieldSupport.Kind | FileFormatEntryFieldSupport.Size);
+        return items;
     }
 
-    public async Task<FileFormatWriteResult> WriteAsync(FileFormatWriteRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<long> WriteAsync(string destinationPath, IAsyncEnumerable<CatalogRecord> records,
+        IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken cancellationToken = default)
     {
-        try
+        cancellationToken.ThrowIfCancellationRequested();
+        var childrenByParent = new Dictionary<string, List<CatalogRecord>>(StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var record in records.WithCancellation(cancellationToken))
         {
-            var rows = request.Payload as List<Dictionary<string, object?>>
-                       ?? throw new InvalidOperationException(
-                           "Markdown export payload must be a list of row dictionaries.");
-
-            if (rows.Any(row => string.IsNullOrWhiteSpace(GetValue(row, "nodeId"))))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(record.Id) || !ids.Add(record.Id))
             {
-                return new FileFormatWriteResult
-                {
-                    Success = false,
-                    Error = "Markdown export requires a nonblank node ID for every row."
-                };
+                throw new ArgumentException("Markdown export requires a nonblank, unique node ID for every record.", nameof(records));
             }
 
-            var orderedRows = rows
-                .OrderBy(row => row.TryGetValue("nodeId", out var nodeId) ? nodeId?.ToString() : null,
-                    StringComparer.Ordinal)
-                .ToList();
-
-            var byParent = orderedRows
-                .GroupBy(row => GetValue(row, "parentId"))
-                .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
-
-            var builder = new StringBuilder();
-            builder.AppendLine("# SkyCD Catalog Export");
-            builder.AppendLine();
-            builder.AppendLine("## Nodes");
-
-            WriteChildren(builder, byParent, parentId: string.Empty, depth: 0);
-
-            await using var writer = new StreamWriter(request.Target, new UTF8Encoding(false), leaveOpen: true);
-            await writer.WriteAsync(builder.ToString().AsMemory(), cancellationToken);
-            await writer.FlushAsync(cancellationToken);
-            return new FileFormatWriteResult { Success = true };
-        }
-        catch (Exception exception)
-        {
-            return new FileFormatWriteResult
+            var parentId = record.ParentId ?? string.Empty;
+            if (!childrenByParent.TryGetValue(parentId, out var children))
             {
-                Success = false,
-                Error = exception.Message
-            };
+                children = [];
+                childrenByParent.Add(parentId, children);
+            }
+
+            children.Add(record);
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        long bytesWritten;
+        await using (var output = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write,
+                         FileShare.None, bufferSize: 4096, useAsync: true))
+        {
+            await using var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true);
+            await writer.WriteLineAsync("# SkyCD Catalog Export".AsMemory(), cancellationToken);
+            await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken);
+            await writer.WriteLineAsync("## Nodes".AsMemory(), cancellationToken);
+            await WriteNodesAsync(writer, childrenByParent, cancellationToken);
+            await writer.FlushAsync(cancellationToken);
+            bytesWritten = output.Length;
+        }
+
+        return bytesWritten;
     }
 
-    private static void WriteChildren(
-        StringBuilder builder,
-        IReadOnlyDictionary<string, List<Dictionary<string, object?>>> byParent,
-        string parentId,
-        int depth)
+    private static async Task WriteNodesAsync(StreamWriter writer,
+        IReadOnlyDictionary<string, List<CatalogRecord>> childrenByParent, CancellationToken cancellationToken)
     {
-        if (!byParent.TryGetValue(parentId, out var children))
+        var pending = new Stack<(CatalogRecord Record, int Depth)>();
+        AddChildren(string.Empty, 0);
+        while (pending.TryPop(out var node))
         {
-            return;
-        }
-
-        foreach (var row in children)
-        {
+            var (record, depth) = node;
             var indent = new string(' ', depth * 2);
-            var kind = FormatCodeSpan(GetValue(row, "kind"));
-            var name = EscapeMarkdown(GetValue(row, "name"))
+            var kind = FormatCodeSpan(record.Kind.ToString().ToLowerInvariant());
+            var name = EscapeMarkdown(record.Name)
                 .Replace("~", "\\~", StringComparison.Ordinal)
                 .ReplaceLineEndings("␊");
-            var nodeId = FormatCodeSpan($"nodeId={GetValue(row, "nodeId")}");
-            var sizeBytes = FormatCodeSpan($"sizeBytes={GetValue(row, "sizeBytes")}");
-
-            builder.AppendLine($"{indent}- {kind} {name} ({nodeId}) ({sizeBytes})");
-            WriteChildren(builder, byParent, GetValue(row, "nodeId"), depth + 1);
+            var nodeId = FormatCodeSpan($"nodeId={record.Id}");
+            var sizeBytes = FormatCodeSpan($"sizeBytes={record.Size.ToString(CultureInfo.InvariantCulture)}");
+            await writer.WriteLineAsync($"{indent}- {kind} {name} ({nodeId}) ({sizeBytes})".AsMemory(), cancellationToken);
+            AddChildren(record.Id, depth + 1);
         }
-    }
 
-    private static string GetValue(IReadOnlyDictionary<string, object?> row, string key)
-    {
-        return row.TryGetValue(key, out var value) ? value?.ToString() ?? string.Empty : string.Empty;
+        void AddChildren(string parentId, int depth)
+        {
+            if (!childrenByParent.TryGetValue(parentId, out var children))
+            {
+                return;
+            }
+
+            for (var index = children.Count - 1; index >= 0; index--)
+            {
+                pending.Push((children[index], depth));
+            }
+        }
     }
 
     private static string FormatCodeSpan(string value)

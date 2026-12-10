@@ -1,32 +1,116 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using Xunit;
 
 namespace SkyCD.Plugin.FileFormat.Markdown.Export.Tests;
 
-public sealed class MarkdownExportTests
+public sealed class MarkdownExportTests : IDisposable
 {
-    [Fact]
-    public async Task WritesCatalogNamesWithParentHierarchy()
-    {
-        await using var target = new MemoryStream();
-        var result = await new MarkdownCatalogExportPlugin().WriteAsync(new FileFormatWriteRequest
-        {
-            FormatId = "skycd-md",
-            Target = target,
-            Payload = new List<Dictionary<string, object?>>
-            {
-                new() { ["nodeId"] = "root", ["kind"] = "Folder", ["name"] = "Album" },
-                new() { ["nodeId"] = "track", ["parentId"] = "root", ["kind"] = "File", ["name"] = "Track.mp3" }
-            }
-        });
+    private readonly DirectoryInfo workspace = Directory.CreateTempSubdirectory("skycd-markdown-export-");
 
-        Assert.True(result.Success, result.Error);
-        var markdown = Encoding.UTF8.GetString(target.ToArray());
-        Assert.Contains("Album", markdown);
-        Assert.Contains("  - `File` Track.mp3", markdown);
+    public void Dispose() => workspace.Delete(recursive: true);
+
+    [Fact]
+    public void SupportsOnlyTheExporterRole()
+    {
+        var plugin = new MarkdownCatalogExportPlugin();
+
+        Assert.IsAssignableFrom<IFileExporter>(plugin);
+        Assert.IsNotAssignableFrom<IFileReader>(plugin);
+        Assert.Equal("skycd-md", plugin.SupportedFormat.FormatId);
+        Assert.Contains(".md", plugin.SupportedFormat.Extensions);
+        Assert.False(plugin.SupportedFormat.CanRead);
+        Assert.True(plugin.SupportedFormat.CanWrite);
     }
+
+    [Fact]
+    public async Task WritesCatalogNamesWithParentHierarchyAndEscapesMarkdown()
+    {
+        var path = Path.Combine(workspace.FullName, "catalog.md");
+        CatalogRecord[] records =
+        [
+            new("tr`ack", "Track [_~]\nSecond", CatalogRecordKind.File) { ParentId = "root", Size = 512 },
+            new("root", "Album", CatalogRecordKind.Folder)
+        ];
+
+        var length = await new MarkdownCatalogExportPlugin().WriteAsync(path, records.ToAsyncEnumerable());
+
+        await using var target = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        Assert.Equal(target.Length, length);
+        using var reader = new StreamReader(target);
+        var markdown = await reader.ReadToEndAsync();
+        Assert.StartsWith("# SkyCD Catalog Export" + Environment.NewLine, markdown);
+        Assert.Contains("- `folder` Album (`nodeId=root`) (`sizeBytes=0`)", markdown);
+        Assert.Contains("""  - `file` Track \[\_\~\]␊Second (``nodeId=tr`ack``) (`sizeBytes=512`)""", markdown);
+    }
+
+    [Fact]
+    public async Task PreservesSiblingInputOrder()
+    {
+        var path = Path.Combine(workspace.FullName, "ordered.md");
+        CatalogRecord[] records =
+        [
+            new("z", "Second", CatalogRecordKind.File) { ParentId = "root" },
+            new("root", "Album", CatalogRecordKind.Folder),
+            new("a", "First", CatalogRecordKind.File) { ParentId = "root" }
+        ];
+
+        await new MarkdownCatalogExportPlugin().WriteAsync(path, records.ToAsyncEnumerable());
+
+        var content = await File.ReadAllTextAsync(path);
+        Assert.True(content.IndexOf("Second", StringComparison.Ordinal) < content.IndexOf("First", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InvalidAndDuplicateIdsAreRejectedBeforeOpeningOutput()
+    {
+        var path = Path.Combine(workspace.FullName, "invalid.md");
+        var plugin = new MarkdownCatalogExportPlugin();
+        var entry = new CatalogRecord("valid", "Valid", CatalogRecordKind.File);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => plugin.WriteAsync(path, new CatalogRecord[] { entry with { Id = " " } }.ToAsyncEnumerable()));
+        await Assert.ThrowsAsync<ArgumentException>(() => plugin.WriteAsync(path, new CatalogRecord[] { entry, entry }.ToAsyncEnumerable()));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task CancellationAndExistingFilesAreHandledWithoutOverwriting()
+    {
+        var path = Path.Combine(workspace.FullName, "existing.md");
+        var plugin = new MarkdownCatalogExportPlugin();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            plugin.WriteAsync(path, AsyncEnumerable.Empty<CatalogRecord>(), cancellationToken: cancellation.Token));
+        Assert.False(File.Exists(path));
+
+        await File.WriteAllTextAsync(path, "existing");
+        await Assert.ThrowsAsync<IOException>(() => plugin.WriteAsync(path, AsyncEnumerable.Empty<CatalogRecord>()));
+        Assert.Equal("existing", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task AssessesLossOfStatusAndCustomProperties()
+    {
+        var plugin = new MarkdownCatalogExportPlugin();
+        var entry = new CatalogRecord("track", "Track", CatalogRecordKind.File)
+        {
+            ParentId = "root",
+            Size = 512,
+            Status = "tracked",
+            Properties = new Dictionary<string, object?> { ["Note"] = "Example" }
+        };
+        var loss = await plugin.AssessDataLossAsync("catalog.md", new[] { entry }.ToAsyncEnumerable());
+
+        Assert.Contains(loss, item => item.Name == FileFormatDataLossFields.Status);
+        Assert.Contains(loss, item => item.Name == FileFormatDataLossFields.PropertyKeyPrefix + "Note");
+    }
+
 }
