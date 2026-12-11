@@ -1,3 +1,5 @@
+using SkyCD.Plugin.FileFormat.Markdown.Export.Exceptions;
+using SkyCD.SDK.Localization;
 using SkyCD.SDK.Capabilities.Catalog;
 using SkyCD.SDK.Capabilities.FileFormats;
 using System.Collections.Generic;
@@ -14,6 +16,13 @@ namespace SkyCD.Plugin.FileFormat.Markdown.Export;
 
 public sealed class MarkdownCatalogExportPlugin : IFileExporter
 {
+    public MarkdownCatalogExportPlugin(ITranslationRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        registry.RegisterCatalog(new EmbeddedTranslationCatalog(typeof(MarkdownCatalogExportPlugin).Assembly,
+            "SkyCD.Plugin.FileFormat.Markdown.Export.Translations."));
+    }
+
     public FileFormatDescriptor SupportedFormat =>
         new(
             FormatId: "skycd-md",
@@ -49,7 +58,7 @@ public sealed class MarkdownCatalogExportPlugin : IFileExporter
             cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(record.Id) || !ids.Add(record.Id))
             {
-                throw new ArgumentException("Markdown export requires a nonblank, unique node ID for every record.", nameof(records));
+                throw new MarkdownInvalidNodeIdException();
             }
 
             var parentId = record.ParentId ?? string.Empty;
