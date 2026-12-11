@@ -1,0 +1,8 @@
+exceptions:
+  sky_cd:
+    plugin:
+      file_format:
+        markdown:
+          export:
+            exceptions:
+              markdown_invalid_node_id_exception: "Markdown export requires a nonblank, unique ID for every catalog entry."

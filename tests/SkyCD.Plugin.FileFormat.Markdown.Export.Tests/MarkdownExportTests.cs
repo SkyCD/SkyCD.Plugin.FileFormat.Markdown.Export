@@ -1,3 +1,4 @@
+using SkyCD.Plugin.FileFormat.Markdown.Export.Exceptions;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -19,7 +20,7 @@ public sealed class MarkdownExportTests : IDisposable
     [Fact]
     public void SupportsOnlyTheExporterRole()
     {
-        var plugin = new MarkdownCatalogExportPlugin();
+        var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationRegistry());
 
         Assert.IsAssignableFrom<IFileExporter>(plugin);
         Assert.IsNotAssignableFrom<IFileReader>(plugin);
@@ -39,7 +40,7 @@ public sealed class MarkdownExportTests : IDisposable
             new("root", "Album", CatalogRecordKind.Folder)
         ];
 
-        var length = await new MarkdownCatalogExportPlugin().WriteAsync(path, records.ToAsyncEnumerable());
+        var length = await new MarkdownCatalogExportPlugin(new RecordingTranslationRegistry()).WriteAsync(path, records.ToAsyncEnumerable());
 
         await using var target = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
         Assert.Equal(target.Length, length);
@@ -61,7 +62,7 @@ public sealed class MarkdownExportTests : IDisposable
             new("a", "First", CatalogRecordKind.File) { ParentId = "root" }
         ];
 
-        await new MarkdownCatalogExportPlugin().WriteAsync(path, records.ToAsyncEnumerable());
+        await new MarkdownCatalogExportPlugin(new RecordingTranslationRegistry()).WriteAsync(path, records.ToAsyncEnumerable());
 
         var content = await File.ReadAllTextAsync(path);
         Assert.True(content.IndexOf("Second", StringComparison.Ordinal) < content.IndexOf("First", StringComparison.Ordinal));
@@ -71,11 +72,11 @@ public sealed class MarkdownExportTests : IDisposable
     public async Task InvalidAndDuplicateIdsAreRejectedBeforeOpeningOutput()
     {
         var path = Path.Combine(workspace.FullName, "invalid.md");
-        var plugin = new MarkdownCatalogExportPlugin();
+        var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationRegistry());
         var entry = new CatalogRecord("valid", "Valid", CatalogRecordKind.File);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => plugin.WriteAsync(path, new CatalogRecord[] { entry with { Id = " " } }.ToAsyncEnumerable()));
-        await Assert.ThrowsAsync<ArgumentException>(() => plugin.WriteAsync(path, new CatalogRecord[] { entry, entry }.ToAsyncEnumerable()));
+        await Assert.ThrowsAsync<MarkdownInvalidNodeIdException>(() => plugin.WriteAsync(path, new CatalogRecord[] { entry with { Id = " " } }.ToAsyncEnumerable()));
+        await Assert.ThrowsAsync<MarkdownInvalidNodeIdException>(() => plugin.WriteAsync(path, new CatalogRecord[] { entry, entry }.ToAsyncEnumerable()));
         Assert.False(File.Exists(path));
     }
 
@@ -83,7 +84,7 @@ public sealed class MarkdownExportTests : IDisposable
     public async Task CancellationAndExistingFilesAreHandledWithoutOverwriting()
     {
         var path = Path.Combine(workspace.FullName, "existing.md");
-        var plugin = new MarkdownCatalogExportPlugin();
+        var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationRegistry());
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
@@ -99,7 +100,7 @@ public sealed class MarkdownExportTests : IDisposable
     [Fact]
     public async Task AssessesLossOfStatusAndCustomProperties()
     {
-        var plugin = new MarkdownCatalogExportPlugin();
+        var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationRegistry());
         var entry = new CatalogRecord("track", "Track", CatalogRecordKind.File)
         {
             ParentId = "root",
