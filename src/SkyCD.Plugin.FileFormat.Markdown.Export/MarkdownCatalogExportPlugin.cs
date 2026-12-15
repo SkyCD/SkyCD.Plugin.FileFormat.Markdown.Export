@@ -1,3 +1,4 @@
+using SkyCD.SDK.Services;
 using SkyCD.Plugin.FileFormat.Markdown.Export.Exceptions;
 using SkyCD.SDK.Localization;
 using SkyCD.SDK.Capabilities.Catalog;
@@ -16,7 +17,7 @@ namespace SkyCD.Plugin.FileFormat.Markdown.Export;
 
 public sealed class MarkdownCatalogExportPlugin : IFileExporter
 {
-    public MarkdownCatalogExportPlugin(ITranslationRegistry registry)
+    public MarkdownCatalogExportPlugin(ITranslationService registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
         registry.RegisterCatalog(new EmbeddedTranslationCatalog(typeof(MarkdownCatalogExportPlugin).Assembly,
