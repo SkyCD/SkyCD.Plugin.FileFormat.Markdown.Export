@@ -62,7 +62,3 @@ a name appear as `␊`.
   SkyCD checkout.
 - Build and test: `dotnet build src/SkyCD.Plugin.FileFormat.Markdown.Export -c Release` and
   `dotnet test tests/SkyCD.Plugin.FileFormat.Markdown.Export.Tests -c Release --no-build`.
-
-## License
-
-[MIT](LICENSE).
