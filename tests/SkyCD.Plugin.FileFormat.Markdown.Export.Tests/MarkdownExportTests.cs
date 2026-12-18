@@ -107,7 +107,7 @@ public sealed class MarkdownExportTests : IDisposable
             ParentId = "root",
             Size = 512,
             Status = "tracked",
-            Properties = new Dictionary<string, object?> { ["Note"] = "Example" }
+            Properties = new SkyCD.SDK.Properties.PropertiesCollection { ["Note"] = "Example" }
         };
         var loss = await plugin.AssessDataLossAsync("catalog.md", new InMemoryCatalogRepository(new[] { entry }));
 
