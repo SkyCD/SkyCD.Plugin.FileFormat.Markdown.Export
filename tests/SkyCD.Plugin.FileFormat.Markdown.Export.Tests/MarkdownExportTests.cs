@@ -1,4 +1,5 @@
 using SkyCD.Testing;
+using SkyCD.SDK.Models;
 using SkyCD.Plugin.FileFormat.Markdown.Export.Exceptions;
 using System;
 using System.Collections.Generic;
@@ -35,10 +36,10 @@ public sealed class MarkdownExportTests : IDisposable
     public async Task WritesCatalogNamesWithParentHierarchyAndEscapesMarkdown()
     {
         var path = Path.Combine(workspace.FullName, "catalog.md");
-        CatalogRecord[] records =
+        CatalogItem[] records =
         [
-            new("tr`ack", "Track [_~]\nSecond", CatalogRecordKind.File) { ParentId = "root", Size = 512 },
-            new("root", "Album", CatalogRecordKind.Folder)
+            new("tr`ack", "Track [_~]\nSecond", CatalogItemKind.File) { ParentId = "root", Size = 512 },
+            new("root", "Album", CatalogItemKind.Folder)
         ];
 
         var length = await new MarkdownCatalogExportPlugin(new RecordingTranslationService()).WriteAsync(path, new InMemoryCatalogRepository(records));
@@ -56,11 +57,11 @@ public sealed class MarkdownExportTests : IDisposable
     public async Task PreservesSiblingInputOrder()
     {
         var path = Path.Combine(workspace.FullName, "ordered.md");
-        CatalogRecord[] records =
+        CatalogItem[] records =
         [
-            new("z", "Second", CatalogRecordKind.File) { ParentId = "root" },
-            new("root", "Album", CatalogRecordKind.Folder),
-            new("a", "First", CatalogRecordKind.File) { ParentId = "root" }
+            new("z", "Second", CatalogItemKind.File) { ParentId = "root" },
+            new("root", "Album", CatalogItemKind.Folder),
+            new("a", "First", CatalogItemKind.File) { ParentId = "root" }
         ];
 
         await new MarkdownCatalogExportPlugin(new RecordingTranslationService()).WriteAsync(path, new InMemoryCatalogRepository(records));
@@ -74,10 +75,10 @@ public sealed class MarkdownExportTests : IDisposable
     {
         var path = Path.Combine(workspace.FullName, "invalid.md");
         var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationService());
-        var entry = new CatalogRecord("valid", "Valid", CatalogRecordKind.File);
+        var entry = new CatalogItem("valid", "Valid", CatalogItemKind.File);
 
-        await Assert.ThrowsAsync<MarkdownInvalidNodeIdException>(() => plugin.WriteAsync(path, new InMemoryCatalogRepository(new CatalogRecord[] { entry with { Id = " " } })));
-        await Assert.ThrowsAsync<MarkdownInvalidNodeIdException>(() => plugin.WriteAsync(path, new InMemoryCatalogRepository(new CatalogRecord[] { entry, entry })));
+        await Assert.ThrowsAsync<MarkdownInvalidNodeIdException>(() => plugin.WriteAsync(path, new InMemoryCatalogRepository(new CatalogItem[] { entry with { Id = " " } })));
+        await Assert.ThrowsAsync<MarkdownInvalidNodeIdException>(() => plugin.WriteAsync(path, new InMemoryCatalogRepository(new CatalogItem[] { entry, entry })));
         Assert.False(File.Exists(path));
     }
 
@@ -102,7 +103,7 @@ public sealed class MarkdownExportTests : IDisposable
     public async Task AssessesLossOfStatusAndCustomProperties()
     {
         var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationService());
-        var entry = new CatalogRecord("track", "Track", CatalogRecordKind.File)
+        var entry = new CatalogItem("track", "Track", CatalogItemKind.File)
         {
             ParentId = "root",
             Size = 512,
