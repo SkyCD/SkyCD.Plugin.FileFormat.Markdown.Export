@@ -1,5 +1,6 @@
+using SkyCD.SDK.FileFormats.DataLoss;
 using SkyCD.Testing;
-using SkyCD.SDK.Models;
+using SkyCD.SDK.Database.Catalog.Items;
 using SkyCD.Plugin.FileFormat.Markdown.Export.Exceptions;
 using System;
 using System.Collections.Generic;
@@ -7,8 +8,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using SkyCD.SDK.Capabilities.Catalog;
-using SkyCD.SDK.Capabilities.FileFormats;
+
+using SkyCD.SDK.FileFormats.Reading;
+using SkyCD.SDK.FileFormats.Writing;
 using Xunit;
 
 namespace SkyCD.Plugin.FileFormat.Markdown.Export.Tests;
@@ -24,8 +26,8 @@ public sealed class MarkdownExportTests : IDisposable
     {
         var plugin = new MarkdownCatalogExportPlugin(new RecordingTranslationService());
 
-        Assert.IsAssignableFrom<IFileExporter>(plugin);
-        Assert.IsNotAssignableFrom<IFileReader>(plugin);
+        Assert.IsAssignableFrom<IFileExporterCapability>(plugin);
+        Assert.IsNotAssignableFrom<IFileReaderCapability>(plugin);
         Assert.Equal("skycd-md", plugin.SupportedFormat.FormatId);
         Assert.Contains(".md", plugin.SupportedFormat.Extensions);
         Assert.False(plugin.SupportedFormat.CanRead);
@@ -108,12 +110,12 @@ public sealed class MarkdownExportTests : IDisposable
             ParentId = "root",
             Size = 512,
             Status = "tracked",
-            Properties = new SkyCD.SDK.Properties.PropertiesCollection { ["Note"] = "Example" }
+            Properties = new SkyCD.SDK.Database.Catalog.Properties.PropertiesCollection { ["Note"] = "Example" }
         };
         var loss = await plugin.AssessDataLossAsync("catalog.md", new InMemoryCatalogRepository(new[] { entry }));
 
-        Assert.Contains(loss, item => item.Name == FileFormatDataLossFields.Status);
-        Assert.Contains(loss, item => item.Name == FileFormatDataLossFields.PropertyKeyPrefix + "Note");
+        Assert.True(loss[FileFormatDataLossCategories.EntryStatuses] > 0);
+        Assert.True(loss[FileFormatDataLossCategories.EntryProperties] > 0);
     }
 
 }
